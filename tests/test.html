@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Read It Simply tests</title>
+  <style>
+    body { margin: 0; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1d1d1f; background: #fff; }
+    main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+    a { color: #0f766e; }
+    #summary { font-size: 1.6rem; font-weight: 700; margin: 20px 0; }
+    #summary.pass { color: #1b7a3d; } #summary.fail { color: #b3261e; }
+    ul { list-style: none; padding: 0; display: grid; gap: 8px; }
+    li { padding: 12px 14px; border-radius: 14px; background: #f4f5f7; }
+    li.fail { background: #fdecec; }
+    li small { display: block; color: #5f6368; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>🧪 Read It Simply tests</h1>
+  <p>These check the parts that don't need the AI: hiding private details, the reading level, and catching dates or amounts the AI got wrong. <a href="../index.html">← Back to the app</a></p>
+  <p id="summary">Running…</p>
+  <ul id="results"></ul>
+</main>
+<script src="../js/privacy.js"></script>
+<script src="../js/readability.js"></script>
+<script src="../js/check.js"></script>
+<script src="../js/examples.js"></script>
+<script src="../js/ai.js"></script>
+<script>
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
+function check(ok, detail) { if (!ok) throw new Error(detail); }
+const okList = (orig, ans) => checkFacts(orig, ans).map(f => `${f.text}=${f.ok ? "ok" : "CHECK"}`).join(", ");
+
+// ---------- Hiding emails and phone numbers ----------
+test("Hides an email address", () => {
+  const h = hidePrivate("Email office@maple.example for help.");
+  check(h.safe === "Email [EMAIL 1] for help.", h.safe);
+});
+
+test("Hides UK, international and US phone numbers", () => {
+  const h = hidePrivate("Call 0161 496 0123, +44 (0)20 7946 0958 or (555) 123-4567.");
+  check(h.safe === "Call [PHONE 1], [PHONE 2] or [PHONE 3].", h.safe);
+});
+
+test("Does NOT hide dates, money, times or years", () => {
+  const text = "Pay £1,250.00 by 14/03/2027 at 9:30am. School year 2026-2027. Room 12.";
+  check(hidePrivate(text).safe === text, hidePrivate(text).safe);
+});
+
+test("The same email twice gets the same tag", () => {
+  const h = hidePrivate("a@b.example and again a@b.example");
+  check(h.safe === "[EMAIL 1] and again [EMAIL 1]" && h.emails === 1, h.safe);
+});
+
+test("Puts the real details back in the AI's answer", () => {
+  const h = hidePrivate("Ring 0113 496 0789 or email x@y.example");
+  check(restorePrivate("Call [PHONE 1]. Email [EMAIL 1].", h.found) === "Call 0113 496 0789. Email x@y.example.", "not restored");
+});
+
+test("None of the 3 examples leak an email or phone number", () => {
+  for (const ex of EXAMPLES) {
+    const s = hidePrivate(ex.text).safe;
+    check(!/@/.test(s), `${ex.label}: email left`);
+    check(!/\b0\d{3}\s?\d{3}\s?\d{4}\b|\b0\d{2}\s\d{4}\s\d{4}\b/.test(s), `${ex.label}: phone left`);
+  }
+});
+
+// ---------- Reading level ----------
+test("Hard official sentence scores a high grade (10+)", () => {
+  const g = readingGrade("Parents and guardians are reminded that, in accordance with the school's attendance policy, all absences must be reported to the administrative office prior to the commencement of the school day.");
+  check(g >= 10, "grade " + g);
+});
+
+test("Short plain sentences score a low grade (5 or less)", () => {
+  const g = readingGrade("Tell the school if your child is ill. Call before 9 in the morning. This helps us keep your child safe.");
+  check(g <= 5, "grade " + g);
+});
+
+test("All 3 example letters are hard to read (grade 10+)", () => {
+  for (const ex of EXAMPLES) check(readingGrade(ex.text) >= 10, `${ex.label}: grade ${readingGrade(ex.text)}`);
+});
+
+test("Counts syllables sensibly", () => {
+  const got = ["cat", "table", "payment", "education", "require"].map(syllables).join(",");
+  check(got === "1,2,2,4,2", got);
+});
+
+// ---------- Checking the AI's work ----------
+const LETTER = "The trip is on Thursday 18th February 2027. Please pay £14.50 by 5 February. Lunch costs 80p. Forms are due 01/02/2027.";
+
+test("Dates written differently still match (18 Feb = February 18th)", () => {
+  const r = okList(LETTER, "The trip is on February 18th. Forms by 1 February 2027.");
+  check(r === "February 18th=ok, 1 February 2027=ok", r);
+});
+
+test("Money written differently still matches (£14.50, 80p)", () => {
+  const r = okList(LETTER, "Pay £14.50. Lunch is 80p.");
+  check(r === "£14.50=ok, 80p=ok", r);
+});
+
+test("A wrong amount is caught", () => {
+  const r = okList(LETTER, "Pay £15.50 for the trip.");
+  check(r === "£15.50=CHECK", r);
+});
+
+test("A wrong date is caught", () => {
+  const r = okList(LETTER, "The trip is on 19 February.");
+  check(r === "19 February=CHECK", r);
+});
+
+test("A wrong year is caught", () => {
+  const r = okList(LETTER, "The trip is on 18 February 2026.");
+  check(r === "18 February 2026=CHECK", r);
+});
+
+test("Number dates like 01/02/2027 match their written form", () => {
+  const r = okList("Reply by 01/02/2027.", "Reply by 1st February 2027.");
+  check(r === "1st February 2027=ok", r);
+});
+
+test("A made-up amount that sounds like words is caught (20 pounds)", () => {
+  const r = okList(LETTER, "Bring 20 pounds.");
+  check(r === "20 pounds=CHECK", r);
+});
+
+// ---------- The AI's answer is cleaned ----------
+test("A strange AI answer is cleaned up safely", () => {
+  const a = cleanAnswer({ plain: "  Hello  ", actions: [{ task: "Pay" }, { task: "" }, null, "x"], extra: "<script>" });
+  check(a.plain === "Hello" && a.actions.length === 1 && a.actions[0].date === "", JSON.stringify(a));
+});
+
+const ul = document.getElementById("results");
+let passed = 0;
+for (const t of tests) {
+  let error = null;
+  try { t.fn(); passed++; } catch (e) { error = e.message; }
+  const li = document.createElement("li");
+  li.className = error ? "fail" : "";
+  li.textContent = (error ? "❌ " : "✅ ") + t.name;
+  if (error) { const s = document.createElement("small"); s.textContent = error; li.append(s); }
+  ul.append(li);
+}
+const s = document.getElementById("summary");
+s.textContent = `${passed}/${tests.length} passed`;
+s.className = passed === tests.length ? "pass" : "fail";
+document.title = `${passed}/${tests.length} passed · Read It Simply tests`;
+</script>
+</body>
+</html>
